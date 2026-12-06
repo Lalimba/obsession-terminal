@@ -242,7 +242,7 @@
 
     .sidebar{
       display:grid;
-      grid-template-rows:240px 240px 310px minmax(260px,1fr);
+      grid-template-rows:auto 240px 240px 310px minmax(260px,1fr);
       gap:10px;
       min-height:0;
     }
@@ -566,7 +566,18 @@
         color:var(--gold);
       }
     }
-  </style>
+  
+    .cvd-desk{min-height:0!important}
+    .cvd-content{padding:10px;display:grid;gap:10px}
+    .cvd-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}
+    .cvd-controls select{background:#161a21;color:white;border:1px solid var(--border);padding:5px;border-radius:6px}
+    .cvd-market{border:1px solid var(--border);border-radius:9px;padding:9px;background:#0d1016}
+    .cvd-values{display:flex;justify-content:space-between;font-size:20px;font-weight:900;margin:6px 0}
+    .cvd-bar{height:9px;background:#343840;border-radius:6px;overflow:hidden;display:flex}
+    .cvd-bar i{display:block;height:100%;width:0;transition:width .25s}
+    .cvd-detail{font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5}
+    #cvdSummary{font-size:12px;font-weight:800}
+</style>
 </head>
 
 <body>
@@ -758,6 +769,24 @@
     </section>
 
     <aside class="sidebar">
+
+      <section class="desk cvd-desk" aria-label="BTC order flow">
+        <div class="desk-header flow">₿ BTC ORDER FLOW <span>BINANCE</span></div>
+        <div class="cvd-content">
+          <div class="cvd-controls"><span>BTCUSDT · closed 1m candles</span><select id="cvdPeriod" aria-label="Order flow timeframe"><option value="5">5M</option><option value="15">15M</option><option value="60" selected>1H</option><option value="240">4H</option><option value="1440">24H</option></select></div>
+          <div class="cvd-market"><strong>BTC SPOT CVD</strong>
+            <div class="cvd-values"><span class="up" id="cvd-spot-buy">BUY —</span><span class="down" id="cvd-spot-sell">SELL —</span></div>
+            <div class="cvd-bar"><i id="cvd-spot-green" style="background:var(--green)"></i><i id="cvd-spot-red" style="background:var(--red)"></i></div>
+            <div class="cvd-detail" id="cvd-spot-detail">Loading…</div></div>
+          <div class="cvd-market"><strong>BTC FUTURES · USDT PERPETUAL CVD</strong>
+            <div class="cvd-values"><span class="up" id="cvd-futures-buy">BUY —</span><span class="down" id="cvd-futures-sell">SELL —</span></div>
+            <div class="cvd-bar"><i id="cvd-futures-green" style="background:var(--green)"></i><i id="cvd-futures-red" style="background:var(--red)"></i></div>
+            <div class="cvd-detail" id="cvd-futures-detail">Loading…</div></div>
+          <div id="cvdSummary" aria-live="polite">Waiting for both markets…</div>
+          <div class="hint">Aggressive executed volume, not price probability. CVD is net taker volume over the selected period. Refresh: 15s.</div>
+        </div>
+      </section>
+
 
       <div class="desk">
         <div class="desk-header gold">🟡 Gold News <span>XAUUSD</span></div>
@@ -1219,5 +1248,59 @@ fetchBinance();
 setInterval(fetchBinance, REFRESH_MS);
 </script>
 
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const period = el('cvdPeriod');
+  const bases = {spot:'https://api.binance.com/api/v3/klines', futures:'https://fapi.binance.com/fapi/v1/klines'};
+  let generation = 0;
+  async function load(market,n,end) {
+    const rows = [];
+    for(let offset=0;offset<n;offset+=1000){
+      const limit=Math.min(1000,n-offset);
+      const url=bases[market]+'?symbol=BTCUSDT&interval=1m&limit='+limit+'&endTime='+(end-offset*60000);
+      const res=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});
+      if(!res.ok) throw Error('HTTP '+res.status);
+      const data=await res.json();
+      if(!Array.isArray(data)||data.length!==limit) throw Error('Incomplete data');
+      rows.push(...data);
+    }
+    rows.sort((a,b)=>a[0]-b[0]);
+    let total=0,buy=0;
+    rows.forEach((r,i)=>{
+      if(r[0]!==end+1-(n-i)*60000 || r[6]>end) throw Error('Missing candle');
+      const t=Number(r[7]),b=Number(r[10]);
+      if(!Number.isFinite(t)||!Number.isFinite(b)||b<0||t<b) throw Error('Invalid volume');
+      total+=t;buy+=b;
+    });
+    if(total<=0) throw Error('No volume');
+    return {pct:100*buy/total,delta:2*buy-total};
+  }
+  function render(m,d,msg){
+    const get=k=>el('cvd-'+m+'-'+k);
+    const p=d?d.pct:0;
+    get('buy').textContent=d?'BUY '+p.toFixed(1)+'%':'BUY —';
+    get('sell').textContent=d?'SELL '+(100-p).toFixed(1)+'%':'SELL —';
+    get('green').style.width=d?p+'%':'0%';
+    get('red').style.width=d?(100-p)+'%':'0%';
+    get('detail').textContent=d? 'CVD: '+(d.delta>=0?'+':'')+Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2}).format(d.delta)+' USDT · '+msg:msg;
+  }
+  async function refresh(){
+    const g=++generation,n=Number(period.value),end=Math.floor(Date.now()/60000)*60000-1;
+    const results=await Promise.allSettled(['spot','futures'].map(m=>load(m,n,end)));
+    if(g!==generation)return;
+    const time=new Date(end+1).toLocaleTimeString();
+    results.forEach((r,i)=>render(['spot','futures'][i],r.status==='fulfilled'?r.value:null,r.status==='fulfilled'?'Through '+time:'Data unavailable · '+r.reason.message));
+    const summary=el('cvdSummary');
+    if(results.some(r=>r.status!=='fulfilled')){summary.textContent='Incomplete market data';summary.className='neutral';return;}
+    const direction=p=>p>=52?'BUYING':p<=48?'SELLING':'BALANCED';
+    const a=direction(results[0].value.pct),b=direction(results[1].value.pct);
+    summary.textContent='SPOT '+a+' · FUTURES '+b;
+    summary.className=a===b&&a==='BUYING'?'up':a===b&&a==='SELLING'?'down':'neutral';
+  }
+  period.addEventListener('change',()=>{generation++;['spot','futures'].forEach(m=>render(m,null,'Loading…'));el('cvdSummary').textContent='Loading selected period…';refresh();});
+  refresh();setInterval(refresh,15000);
+})();
+</script>
 </body>
 </html>
